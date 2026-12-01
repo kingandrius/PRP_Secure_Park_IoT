@@ -1,0 +1,9 @@
+services:
+  broker:
+    image: eclipse-mosquitto:2
+    container_name: fonteyn-broker
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - ./certs:/mosquitto/certs:ro

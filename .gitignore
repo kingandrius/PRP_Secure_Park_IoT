@@ -1,0 +1,7 @@
+certs/
+*.key
+*.pem
+*.crt
+*.srl
+__pycache__/
+.venv/
