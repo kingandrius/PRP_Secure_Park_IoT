@@ -1,0 +1,20 @@
+devices:
+  - id: nl-hel-cottage01
+    park: nl-hel
+    type: climate
+    topic: parks/nl-hel/cottage01/#
+
+  - id: nl-hel-cottage02
+    park: nl-hel
+    type: climate
+    topic: parks/nl-hel/cottage02/#
+
+  - id: nl-hel-pool01
+    park: nl-hel
+    type: pool
+    topic: parks/nl-hel/pool01/#
+
+  - id: nl-hel-barrier01
+    park: nl-hel
+    type: barrier
+    topic: parks/nl-hel/barrier01/#
