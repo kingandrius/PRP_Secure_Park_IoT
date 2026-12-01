@@ -7,3 +7,16 @@ services:
     volumes:
       - ./mosquitto/config:/mosquitto/config
       - ./certs:/mosquitto/certs:ro
+
+  cottage01-sensor:
+    build: ./sensor
+    container_name: cottage01-sensor
+    depends_on:
+      - broker
+    environment:
+      DEVICE_ID: nl-hel-cottage01
+      TOPIC: parks/nl-hel/cottage01/temp
+      BROKER_HOST: broker
+      BROKER_PORT: 8883
+    volumes:
+      - ./certs:/certs:ro

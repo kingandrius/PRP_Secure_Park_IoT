@@ -1,0 +1,94 @@
+name: PRP IoT Security & Automation CI
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  verify-iot-poc:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check Python syntax and Docker Compose config
+        run: |
+          python -m py_compile manage_devices.py sensor/sensor.py
+          docker compose config > /dev/null
+
+      - name: Provision CA, broker cert, and Cottage 01 via CLI
+        run: |
+          python manage_devices.py init
+          python manage_devices.py add nl-hel-cottage01
+          chmod -R a+rX certs mosquitto/config
+
+      - name: Build and start broker + simulated sensor
+        run: |
+          docker compose up -d --build
+          sleep 3
+          docker ps
+
+      - name: Test 1 — Valid device publishes to its own topic (must pass)
+        run: |
+          docker exec fonteyn-broker mosquitto_pub -V mqttv5 -q 1 \
+            -h localhost -p 8883 \
+            -t "parks/nl-hel/cottage01/temp" \
+            -m '{"temp": 21.5}' \
+            --cafile /mosquitto/certs/ca.crt \
+            --cert /mosquitto/certs/nl-hel-cottage01.crt \
+            --key /mosquitto/certs/nl-hel-cottage01.key
+
+      - name: Test 2 — Unknown device without certificate is blocked
+        run: |
+          if docker exec fonteyn-broker mosquitto_pub -V mqttv5 -q 1 \
+            -h localhost -p 8883 \
+            -t "parks/nl-hel/cottage01/temp" \
+            -m '{"temp": 99.9}' \
+            --cafile /mosquitto/certs/ca.crt; then
+            echo "FAIL: Unknown device was allowed!"
+            exit 1
+          fi
+          echo "PASS: Unknown device was blocked."
+
+      - name: Test 3 — Valid device spoofing Cottage 02 is blocked by ACL
+        run: |
+          OUTPUT=$(docker exec fonteyn-broker mosquitto_pub -V mqttv5 -q 1 \
+            -h localhost -p 8883 \
+            -t "parks/nl-hel/cottage02/temp" \
+            -m '{"temp": 99.9}' \
+            --cafile /mosquitto/certs/ca.crt \
+            --cert /mosquitto/certs/nl-hel-cottage01.crt \
+            --key /mosquitto/certs/nl-hel-cottage01.key 2>&1 || true)
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -q "Not authorized"
+          echo "PASS: Spoofing Cottage 02 was blocked."
+
+      - name: Test 4 — Revoke Cottage 01 and verify it is immediately blocked
+        run: |
+          python manage_devices.py revoke nl-hel-cottage01
+          sleep 2
+          if docker exec fonteyn-broker mosquitto_pub -V mqttv5 -q 1 \
+            -h localhost -p 8883 \
+            -t "parks/nl-hel/cottage01/temp" \
+            -m '{"temp": 21.5}' \
+            --cafile /mosquitto/certs/ca.crt \
+            --cert /mosquitto/certs/nl-hel-cottage01.crt \
+            --key /mosquitto/certs/nl-hel-cottage01.key; then
+            echo "FAIL: Revoked device was still allowed!"
+            exit 1
+          fi
+          echo "PASS: Revoked device was blocked."
+
+      - name: Shut down containers
+        if: always()
+        run: docker compose down
