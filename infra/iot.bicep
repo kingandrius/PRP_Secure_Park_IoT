@@ -86,20 +86,27 @@ resource hubDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previe
 }
 
 // ---------------------------------------------------------------------
-// 4. Staff badge: least privilege. The admin may manage the device
-//    registry of THIS hub only (add / disable devices), nothing more.
+// 4. Staff badges: least privilege, on THIS hub only.
+//    - IoT Hub Registry Contributor: add, disable and delete devices
+//      (Microsoft.Devices/IotHubs/devices/*)
+//    - IoT Hub Data Reader: read-only, needed to LIST devices, because
+//      listing is a query that requires Microsoft.Devices/IotHubs/twins/read
+//    The admin can never send messages as a device or change the hub itself.
 // ---------------------------------------------------------------------
-var iotHubRegistryContributorRoleId = '4ea46cd5-c1b2-4a8e-910b-273211f9ce47'
+var adminRoleIds = [
+  '4ea46cd5-c1b2-4a8e-910b-273211f9ce47' // IoT Hub Registry Contributor
+  'b447c946-2db7-41ec-983d-d8bf3b1c77e3' // IoT Hub Data Reader
+]
 
-resource adminRegistryRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(iotHub.id, adminObjectId, iotHubRegistryContributorRoleId)
+resource adminRoles 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for roleId in adminRoleIds: {
+  name: guid(iotHub.id, adminObjectId, roleId)
   scope: iotHub
   properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', iotHubRegistryContributorRoleId)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleId)
     principalId: adminObjectId
     principalType: 'User'
   }
-}
+}]
 
 // ---------------------------------------------------------------------
 // 5. House rules (Azure Policy, only on this resource group)

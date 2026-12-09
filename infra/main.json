@@ -1,0 +1,260 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "12304067324986265616"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "northeurope",
+      "metadata": {
+        "description": "EU region for all PRP resources (GDPR: data stays in the EU)."
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "rg-prp-secure-park",
+      "metadata": {
+        "description": "Resource group for the PRP only, so policies and the restore test never touch Proftask resources."
+      }
+    },
+    "iotHubName": {
+      "type": "string",
+      "metadata": {
+        "description": "IoT Hub name. Must be unique across all of Azure, e.g. fonteyn-prp-iot-as01."
+      }
+    },
+    "adminObjectId": {
+      "type": "string",
+      "metadata": {
+        "description": "Object ID of the admin who manages devices. Get it with: az ad signed-in-user show --query id -o tsv"
+      }
+    }
+  },
+  "variables": {
+    "tags": {
+      "project": "PRP-SecurePark",
+      "owner": "Andrius Savickis",
+      "environment": "poc",
+      "dataClassification": "personal-data"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('resourceGroupName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "prp-iot-base",
+      "resourceGroup": "[parameters('resourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "iotHubName": {
+            "value": "[parameters('iotHubName')]"
+          },
+          "adminObjectId": {
+            "value": "[parameters('adminObjectId')]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "5429228049311876063"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "iotHubName": {
+              "type": "string"
+            },
+            "adminObjectId": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object"
+            },
+            "allowedLocations": {
+              "type": "array",
+              "defaultValue": [
+                "northeurope",
+                "westeurope"
+              ],
+              "metadata": {
+                "description": "Regions that Azure Policy allows in this resource group (EU only, GDPR)."
+              }
+            }
+          },
+          "variables": {
+            "iotHubRegistryContributorRoleId": "4ea46cd5-c1b2-4a8e-910b-273211f9ce47",
+            "requiredTags": [
+              "project",
+              "owner",
+              "dataClassification"
+            ]
+          },
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/workspaces",
+              "apiVersion": "2023-09-01",
+              "name": "[format('log-{0}', parameters('iotHubName'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "sku": {
+                  "name": "PerGB2018"
+                },
+                "retentionInDays": 30
+              }
+            },
+            {
+              "type": "Microsoft.Devices/IotHubs",
+              "apiVersion": "2023-06-30",
+              "name": "[parameters('iotHubName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "F1",
+                "capacity": 1
+              },
+              "properties": {
+                "disableLocalAuth": true,
+                "disableDeviceSAS": true,
+                "disableModuleSAS": true,
+                "eventHubEndpoints": {
+                  "events": {
+                    "retentionTimeInDays": 1,
+                    "partitionCount": 2
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName'))]",
+              "name": "send-to-log-analytics",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', parameters('iotHubName')))]",
+                "logs": [
+                  {
+                    "category": "Connections",
+                    "enabled": true
+                  }
+                ],
+                "metrics": [
+                  {
+                    "category": "AllMetrics",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', parameters('iotHubName')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName'))]",
+              "name": "[guid(resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName')), parameters('adminObjectId'), variables('iotHubRegistryContributorRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('iotHubRegistryContributorRoleId'))]",
+                "principalId": "[parameters('adminObjectId')]",
+                "principalType": "User"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/policyAssignments",
+              "apiVersion": "2022-06-01",
+              "name": "prp-allowed-locations-eu",
+              "properties": {
+                "displayName": "PRP: only EU regions (GDPR)",
+                "policyDefinitionId": "[tenantResourceId('Microsoft.Authorization/policyDefinitions', 'e56962a6-4747-49cd-b67b-bf8b01975c4c')]",
+                "parameters": {
+                  "listOfAllowedLocations": {
+                    "value": "[parameters('allowedLocations')]"
+                  }
+                }
+              }
+            },
+            {
+              "copy": {
+                "name": "requireTagPolicies",
+                "count": "[length(variables('requiredTags'))]"
+              },
+              "type": "Microsoft.Authorization/policyAssignments",
+              "apiVersion": "2022-06-01",
+              "name": "[format('prp-require-tag-{0}', variables('requiredTags')[copyIndex()])]",
+              "properties": {
+                "displayName": "[format('PRP: require tag \"{0}\" on resources', variables('requiredTags')[copyIndex()])]",
+                "policyDefinitionId": "[tenantResourceId('Microsoft.Authorization/policyDefinitions', '871b6d14-10aa-478d-b590-94f262ecfa99')]",
+                "parameters": {
+                  "tagName": {
+                    "value": "[variables('requiredTags')[copyIndex()]]"
+                  }
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "iotHubHostName": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Devices/IotHubs', parameters('iotHubName')), '2023-06-30').hostName]"
+            },
+            "logAnalyticsName": {
+              "type": "string",
+              "value": "[format('log-{0}', parameters('iotHubName'))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('resourceGroupName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "resourceGroup": {
+      "type": "string",
+      "value": "[parameters('resourceGroupName')]"
+    },
+    "iotHubHostName": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', 'prp-iot-base'), '2025-04-01').outputs.iotHubHostName.value]"
+    },
+    "logAnalyticsWorkspace": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', 'prp-iot-base'), '2025-04-01').outputs.logAnalyticsName.value]"
+    }
+  }
+}
