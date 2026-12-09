@@ -1,6 +1,7 @@
 import argparse
 import ipaddress
 import json
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -20,10 +21,13 @@ STATE_FILE = CERTS_DIR / "state.json"
 BROKER_CONTAINER = "fonteyn-broker"
 
 
-def load_devices():
+def load_inventory():
     with open(DEVICES_FILE, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
-    return {d["id"]: d for d in data.get("devices", [])}
+        return yaml.safe_load(f) or {}
+
+
+def load_devices():
+    return {d["id"]: d for d in load_inventory().get("devices", [])}
 
 
 def load_state():
@@ -57,6 +61,9 @@ def save_cert(path, cert):
 
 
 def load_ca():
+    if not (CERTS_DIR / "ca.crt").exists():
+        print("[ERROR] No CA found in certs/. Run 'python manage_devices.py init' first.")
+        sys.exit(1)
     ca_cert = x509.load_pem_x509_certificate((CERTS_DIR / "ca.crt").read_bytes())
     ca_key = serialization.load_pem_private_key(
         (CERTS_DIR / "ca.key").read_bytes(), password=None
@@ -105,6 +112,104 @@ def restart_broker():
         print(f"[OK] Restarted {BROKER_CONTAINER} to apply changes.")
     else:
         print(f"[WARN] Could not restart {BROKER_CONTAINER}: {result.stderr.strip()}")
+
+
+# ---------------------------------------------------------------------
+# Azure IoT Hub (iteration 2)
+# The script uses the admin's own Microsoft Entra login (az login).
+# No keys or connection strings are stored anywhere: the hub has
+# shared-key access switched off, so --auth-type login is the only way in.
+# ---------------------------------------------------------------------
+def azure_hub_name():
+    hub = (load_inventory().get("azure") or {}).get("iot_hub_name")
+    if not hub:
+        print("[ERROR] Set azure.iot_hub_name in devices.yaml first.")
+        sys.exit(1)
+    return hub
+
+
+def run_az(args, allow_not_found=False):
+    """Run an Azure CLI command and return its JSON output.
+
+    Returns None when allow_not_found is True and the device does not exist.
+    Stops the script with a clear message on any other error.
+    """
+    az = shutil.which("az")
+    if az is None:
+        print("[ERROR] Azure CLI ('az') not found. Install it and run 'az login'.")
+        sys.exit(1)
+
+    result = subprocess.run(
+        [az, *args, "--auth-type", "login", "--only-show-errors", "-o", "json"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        error = result.stderr.strip()
+        if allow_not_found and "DeviceNotFound" in error:
+            return None
+        if "Unauthorized" in error or "AuthorizationFailed" in error:
+            print("[ERROR] Azure refused the request. Are you logged in with 'az login'")
+            print("        and do you have the IoT Hub roles on this hub?")
+        elif "az login" in error or "AADSTS" in error:
+            print("[ERROR] Your Azure login has expired. Run 'az login' again.")
+        print(f"[AZURE] {error}")
+        sys.exit(1)
+
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def thumbprint_of(device_id):
+    """SHA-256 fingerprint of the device certificate: the 'passport number'
+    the hub checks when the device connects."""
+    cert_path = CERTS_DIR / f"{device_id}.crt"
+    if not cert_path.exists():
+        print(f"[ERROR] No certificate for '{device_id}'. Run 'add {device_id} --azure' first.")
+        sys.exit(1)
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    return cert.fingerprint(hashes.SHA256()).hex().upper()
+
+
+def azure_get_device(hub, device_id):
+    return run_az(
+        ["iot", "hub", "device-identity", "show", "--hub-name", hub, "--device-id", device_id],
+        allow_not_found=True,
+    )
+
+
+def azure_register(hub, device_id):
+    """Register the device in the hub with its certificate thumbprint.
+    An existing identity is replaced, so the hub only knows the newest passport."""
+    thumb = thumbprint_of(device_id)
+    if azure_get_device(hub, device_id) is not None:
+        run_az(["iot", "hub", "device-identity", "delete", "--hub-name", hub, "--device-id", device_id])
+    run_az(
+        [
+            "iot", "hub", "device-identity", "create",
+            "--hub-name", hub,
+            "--device-id", device_id,
+            "--auth-method", "x509_thumbprint",
+            "--primary-thumbprint", thumb,
+            "--secondary-thumbprint", thumb,
+        ]
+    )
+    print(f"[AZURE] Registered '{device_id}' in {hub} (thumbprint {thumb[:12]}...).")
+
+
+def azure_disable(hub, device_id):
+    if azure_get_device(hub, device_id) is None:
+        print(f"[AZURE] '{device_id}' is not registered in {hub}; nothing to disable.")
+        return
+    run_az(
+        [
+            "iot", "hub", "device-identity", "update",
+            "--hub-name", hub,
+            "--device-id", device_id,
+            "--status", "disabled",
+            "--status-reason", "Revoked by manage_devices.py",
+        ]
+    )
+    print(f"[AZURE] Disabled '{device_id}' in {hub}. It can no longer connect.")
 
 
 def cmd_init():
@@ -175,7 +280,7 @@ def cmd_init():
     restart_broker()
 
 
-def cmd_add(device_id):
+def cmd_add(device_id, azure=False):
     devices = load_devices()
     if device_id not in devices:
         print(f"[ERROR] '{device_id}' is not listed in devices.yaml.")
@@ -204,13 +309,18 @@ def cmd_add(device_id):
 
     state["active"][device_id] = serial
     save_state(state)
-    rebuild_acl(devices, state["active"].keys())
 
+    if azure:
+        print(f"[OK] Issued certificate for '{device_id}'.")
+        azure_register(azure_hub_name(), device_id)
+        return
+
+    rebuild_acl(devices, state["active"].keys())
     print(f"[OK] Added '{device_id}' (topic: {devices[device_id]['topic']}).")
     restart_broker()
 
 
-def cmd_revoke(device_id):
+def cmd_revoke(device_id, azure=False):
     devices = load_devices()
     ca_cert, ca_key = load_ca()
     state = load_state()
@@ -225,18 +335,53 @@ def cmd_revoke(device_id):
 
     save_state(state)
     rebuild_crl(ca_cert, ca_key, state["revoked_serials"])
-    rebuild_acl(devices, state["active"].keys())
 
+    if azure:
+        print(f"[OK] Revoked '{device_id}' locally (added to CRL).")
+        azure_disable(azure_hub_name(), device_id)
+        return
+
+    rebuild_acl(devices, state["active"].keys())
     print(f"[OK] Revoked '{device_id}' (added to CRL and removed from ACL).")
     restart_broker()
 
 
-def cmd_list():
+def cmd_list(azure=False):
     devices = load_devices()
     state = load_state()
+
+    if azure:
+        hub = azure_hub_name()
+        registered = run_az(
+            ["iot", "hub", "device-identity", "list", "--hub-name", hub,
+             "--query", "[].{id:deviceId, status:status}"]
+        ) or []
+        in_hub = {d["id"]: d["status"] for d in registered}
+        print(f"Devices in {hub}:")
+        for device_id in devices:
+            status = in_hub.get(device_id, "not registered")
+            print(f" - {device_id:20s} [{status}]")
+        return
+
     for device_id, info in devices.items():
         status = "ACTIVE" if device_id in state["active"] else "NOT ACTIVE"
         print(f" - {device_id:20s} [{status:10s}]  topic: {info['topic']}")
+
+
+def cmd_sync():
+    """Make the hub match the local inventory: every active device is
+    registered and enabled, every other known device is disabled.
+    Used after rebuilding the hub from Bicep (restore test)."""
+    devices = load_devices()
+    state = load_state()
+    hub = azure_hub_name()
+
+    for device_id in devices:
+        if device_id in state["active"]:
+            azure_register(hub, device_id)
+        elif azure_get_device(hub, device_id) is not None:
+            azure_disable(hub, device_id)
+    print(f"[OK] {hub} now matches devices.yaml and the local certificates.")
 
 
 def main():
@@ -244,23 +389,32 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Create CA, broker cert, empty CRL, and ACL")
 
-    p_add = sub.add_parser("add", help="Issue certificate and ACL for a device")
+    azure_help = "Use Azure IoT Hub (iteration 2) instead of the local Mosquitto broker"
+
+    p_add = sub.add_parser("add", help="Issue certificate and register/allow a device")
     p_add.add_argument("device_id", help="Device ID from devices.yaml")
+    p_add.add_argument("--azure", action="store_true", help=azure_help)
 
-    p_rev = sub.add_parser("revoke", help="Revoke a device certificate and ACL")
+    p_rev = sub.add_parser("revoke", help="Revoke a device certificate and block the device")
     p_rev.add_argument("device_id", help="Device ID to revoke")
+    p_rev.add_argument("--azure", action="store_true", help=azure_help)
 
-    sub.add_parser("list", help="List devices from devices.yaml and their status")
+    p_list = sub.add_parser("list", help="List devices from devices.yaml and their status")
+    p_list.add_argument("--azure", action="store_true", help=azure_help)
+
+    sub.add_parser("sync", help="Re-register all active devices in Azure IoT Hub (restore)")
 
     args = parser.parse_args()
     if args.command == "init":
         cmd_init()
     elif args.command == "add":
-        cmd_add(args.device_id)
+        cmd_add(args.device_id, azure=args.azure)
     elif args.command == "revoke":
-        cmd_revoke(args.device_id)
+        cmd_revoke(args.device_id, azure=args.azure)
     elif args.command == "list":
-        cmd_list()
+        cmd_list(azure=args.azure)
+    elif args.command == "sync":
+        cmd_sync()
 
 
 if __name__ == "__main__":

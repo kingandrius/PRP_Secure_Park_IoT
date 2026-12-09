@@ -1,3 +1,8 @@
+# Azure IoT Hub used by 'manage_devices.py --azure' (iteration 2).
+# The hub name is not a secret: access needs an Entra login with the right role.
+azure:
+  iot_hub_name: fonteyn-prp-iot-as01
+
 devices:
   - id: nl-hel-cottage01
     park: nl-hel
