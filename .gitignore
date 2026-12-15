@@ -5,3 +5,4 @@ certs/
 *.srl
 __pycache__/
 .venv/
+infra/main.json

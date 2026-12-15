@@ -114,12 +114,8 @@ def restart_broker():
         print(f"[WARN] Could not restart {BROKER_CONTAINER}: {result.stderr.strip()}")
 
 
-# ---------------------------------------------------------------------
-# Azure IoT Hub (iteration 2)
-# The script uses the admin's own Microsoft Entra login (az login).
-# No keys or connection strings are stored anywhere: the hub has
-# shared-key access switched off, so --auth-type login is the only way in.
-# ---------------------------------------------------------------------
+# Azure IoT Hub helpers
+
 def azure_hub_name():
     hub = (load_inventory().get("azure") or {}).get("iot_hub_name")
     if not hub:
