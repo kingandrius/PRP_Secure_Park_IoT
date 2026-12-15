@@ -23,7 +23,7 @@ jobs:
 
       - name: Check Python syntax and Docker Compose config
         run: |
-          python -m py_compile manage_devices.py sensor/sensor.py
+          python -m py_compile manage_devices.py sensor/sensor.py tests/azure_attacks.py
           docker compose config > /dev/null
 
       - name: Provision CA, broker cert, and Cottage 01 via CLI
@@ -32,7 +32,7 @@ jobs:
           python manage_devices.py add nl-hel-cottage01
           chmod -R a+rX certs mosquitto/config
 
-      - name: Build and start broker + simulated sensor
+      - name: Build and start broker, simulated sensor and office server
         run: |
           docker compose up -d --build
           sleep 3
@@ -72,6 +72,28 @@ jobs:
           echo "$OUTPUT"
           echo "$OUTPUT" | grep -q "Not authorized"
           echo "PASS: Spoofing Cottage 02 was blocked."
+
+      # Runs before Test 4, because revoking restarts the broker
+      - name: Test 5 — Compromised IoT sensor cannot reach the office network
+        run: |
+          OFFICE_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' office-server)
+          echo "Office server IP: $OFFICE_IP"
+
+          # Control 1: the office server is up (reachable from inside office-net)
+          docker run --rm --network office-net python:3.12-slim python -c \
+            "import socket; socket.create_connection(('office-server', 8080), timeout=3); print('[REACHABLE] office-net -> office-server:8080')"
+
+          # Control 2: the sensor can still reach its own broker
+          docker exec cottage01-sensor python -c \
+            "import socket; socket.create_connection(('broker', 8883), timeout=3); print('[REACHABLE] sensor -> broker:8883 (own network)')"
+
+          # Attack: the sensor tries to reach the office server directly by IP
+          if docker exec cottage01-sensor python -c \
+            "import socket, sys; s=socket.socket(); s.settimeout(3); sys.exit(0 if s.connect_ex(('$OFFICE_IP', 8080)) == 0 else 1)"; then
+            echo "FAIL: IoT sensor reached the office network!"
+            exit 1
+          fi
+          echo "PASS: IoT sensor cannot reach the office network."
 
       - name: Test 4 — Revoke Cottage 01 and verify it is immediately blocked
         run: |

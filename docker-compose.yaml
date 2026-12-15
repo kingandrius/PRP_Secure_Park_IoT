@@ -7,6 +7,8 @@ services:
     volumes:
       - ./mosquitto/config:/mosquitto/config
       - ./certs:/mosquitto/certs:ro
+    networks:
+      - iot-net
 
   cottage01-sensor:
     build: ./sensor
@@ -20,3 +22,21 @@ services:
       BROKER_PORT: 8883
     volumes:
       - ./certs:/certs:ro
+    networks:
+      - iot-net
+
+  # Stand-in for an office system (for example bookings or HR) on its own network.
+  # Scenario 5: a compromised sensor on iot-net must not be able to reach it.
+  office-server:
+    image: python:3.12-slim
+    container_name: office-server
+    command: python -m http.server 8080
+    networks:
+      - office-net
+
+# Segmentation: two separate networks. Docker blocks traffic between them.
+networks:
+  iot-net:
+    name: iot-net
+  office-net:
+    name: office-net
